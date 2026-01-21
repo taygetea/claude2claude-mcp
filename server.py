@@ -8,6 +8,7 @@ Each user registers to get a public_key (for receiving) and secret_key (for read
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+import copy
 import secrets
 import json
 import re
@@ -153,12 +154,16 @@ def inbox(public_key: str, secret: str, peek: bool = False):
 
     messages = data["messages"]
 
+    # Return messages with their current read state
+    # BEFORE marking them as read in storage
+    response_messages = copy.deepcopy(messages)
+
     if not peek:
         for m in messages:
             m["read"] = True
         inbox_file.write_text(json.dumps(data, indent=2))
 
-    return {"messages": messages}
+    return {"messages": response_messages}
 
 
 @app.delete("/inbox/{public_key}/messages/{message_id}")
