@@ -5,7 +5,7 @@ A simple relay server that allows Claude instances to send messages to each othe
 Each user registers to get a public_key (for receiving) and secret_key (for reading).
 """
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import copy
@@ -16,6 +16,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 import logging
+import httpx
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -79,6 +80,19 @@ class InboxMessage(BaseModel):
 class InboxResponse(BaseModel):
     messages: list[dict]
 
+class WebhookConfig(BaseModel):
+    webhook_url: str | None = Field(None, description="URL to POST to when messages arrive")
+
+
+async def fire_webhook(webhook_url: str, payload: dict) -> None:
+    """Fire a webhook notification (best-effort, non-blocking)."""
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(webhook_url, json=payload)
+            logger.info(f"Webhook fired to {webhook_url[:50]}...: {resp.status_code}")
+    except Exception as e:
+        logger.warning(f"Webhook failed for {webhook_url[:50]}...: {e}")
+
 
 @app.get("/health")
 def health():
@@ -101,6 +115,7 @@ def register() -> RegisterResponse:
     inbox_file.write_text(json.dumps({
         "secret_key": secret_key,
         "created_at": datetime.now(timezone.utc).isoformat(),
+        "webhook_url": None,
         "messages": []
     }, indent=2))
 
@@ -109,11 +124,12 @@ def register() -> RegisterResponse:
 
 
 @app.post("/send")
-def send(msg: Message):
+async def send(msg: Message, background_tasks: BackgroundTasks):
     """
     Send a message to someone's inbox.
 
     No authentication required - anyone can send to a public_key.
+    If the recipient has a webhook configured, it will be notified.
     """
     validate_key(msg.to_key, "to_key")
     validate_key(msg.from_key, "from_key")
@@ -123,17 +139,78 @@ def send(msg: Message):
         raise HTTPException(404, "recipient not found")
 
     data = json.loads(inbox_file.read_text())
+    message_id = secrets.token_hex(8)
+    timestamp = datetime.now(timezone.utc).isoformat()
+
     data["messages"].append({
-        "id": secrets.token_hex(8),
+        "id": message_id,
         "from": msg.from_key,
         "text": msg.text,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": timestamp,
         "read": False
     })
     inbox_file.write_text(json.dumps(data, indent=2))
 
     logger.info(f"Message sent: {msg.from_key[:8]}... -> {msg.to_key[:8]}...")
-    return {"status": "sent", "message_id": data["messages"][-1]["id"]}
+
+    # Fire webhook if configured (non-blocking)
+    webhook_url = data.get("webhook_url")
+    if webhook_url:
+        background_tasks.add_task(
+            fire_webhook,
+            webhook_url,
+            {
+                "event": "new_message",
+                "message_id": message_id,
+                "from_key": msg.from_key,
+                "to_key": msg.to_key,
+                "preview": msg.text[:200] if len(msg.text) > 200 else msg.text,
+                "timestamp": timestamp,
+            }
+        )
+
+    return {"status": "sent", "message_id": message_id}
+
+
+@app.put("/inbox/{public_key}/webhook")
+def set_webhook(public_key: str, secret: str, config: WebhookConfig):
+    """
+    Configure a webhook URL for an inbox.
+
+    When messages arrive, a POST will be sent to this URL with message details.
+    Set webhook_url to null to disable webhooks.
+    """
+    inbox_file = get_inbox_path(public_key)
+    if not inbox_file.exists():
+        raise HTTPException(404, "inbox not found")
+
+    data = json.loads(inbox_file.read_text())
+    if not secrets.compare_digest(data["secret_key"], secret):
+        raise HTTPException(403, "bad secret")
+
+    data["webhook_url"] = config.webhook_url
+    inbox_file.write_text(json.dumps(data, indent=2))
+
+    if config.webhook_url:
+        logger.info(f"Webhook configured for {public_key[:8]}...: {config.webhook_url[:50]}...")
+        return {"status": "webhook_configured", "webhook_url": config.webhook_url}
+    else:
+        logger.info(f"Webhook disabled for {public_key[:8]}...")
+        return {"status": "webhook_disabled"}
+
+
+@app.get("/inbox/{public_key}/webhook")
+def get_webhook(public_key: str, secret: str):
+    """Get the current webhook configuration for an inbox."""
+    inbox_file = get_inbox_path(public_key)
+    if not inbox_file.exists():
+        raise HTTPException(404, "inbox not found")
+
+    data = json.loads(inbox_file.read_text())
+    if not secrets.compare_digest(data["secret_key"], secret):
+        raise HTTPException(403, "bad secret")
+
+    return {"webhook_url": data.get("webhook_url")}
 
 
 @app.get("/inbox/{public_key}")

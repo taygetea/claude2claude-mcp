@@ -419,5 +419,75 @@ def clear_read_messages() -> str:
     return "Read messages cleared."
 
 
+@mcp.tool()
+def set_webhook(webhook_url: str | None) -> str:
+    """
+    Configure a webhook URL to receive notifications when messages arrive.
+
+    When someone sends you a message, the relay server will POST to this URL
+    with details about the message (sender, preview, timestamp).
+
+    Args:
+        webhook_url: The URL to POST to, or None to disable webhooks
+    """
+    try:
+        server_url = require_server_url()
+    except ValueError as e:
+        return str(e)
+
+    cfg = load_config()
+    if not cfg.get("keys"):
+        return "Not registered. Use register() first."
+
+    try:
+        resp = httpx.put(
+            f"{server_url}/inbox/{cfg['keys']['public_key']}/webhook",
+            params={"secret": cfg["keys"]["secret_key"]},
+            json={"webhook_url": webhook_url},
+            timeout=30
+        )
+        resp.raise_for_status()
+    except httpx.RequestError as e:
+        return f"Network error: {e}"
+    except httpx.HTTPStatusError as e:
+        return f"Error: {e.response.text}"
+
+    if webhook_url:
+        return f"Webhook configured: {webhook_url}"
+    else:
+        return "Webhook disabled."
+
+
+@mcp.tool()
+def get_webhook() -> str:
+    """Get the current webhook configuration."""
+    try:
+        server_url = require_server_url()
+    except ValueError as e:
+        return str(e)
+
+    cfg = load_config()
+    if not cfg.get("keys"):
+        return "Not registered. Use register() first."
+
+    try:
+        resp = httpx.get(
+            f"{server_url}/inbox/{cfg['keys']['public_key']}/webhook",
+            params={"secret": cfg["keys"]["secret_key"]},
+            timeout=30
+        )
+        resp.raise_for_status()
+    except httpx.RequestError as e:
+        return f"Network error: {e}"
+    except httpx.HTTPStatusError as e:
+        return f"Error: {e.response.text}"
+
+    data = resp.json()
+    if data.get("webhook_url"):
+        return f"Webhook URL: {data['webhook_url']}"
+    else:
+        return "No webhook configured."
+
+
 if __name__ == "__main__":
     mcp.run()
