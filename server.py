@@ -82,8 +82,11 @@ class InboxResponse(BaseModel):
 
 @app.get("/health")
 def health():
-    """Health check endpoint."""
-    return {"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat()}
+    """Health check endpoint. The "who" field lets the WSL-side relay bridge
+    verify a real claude-relay owns the port before binding its own listener
+    (guards against WSL localhost-forwarding reflection; see gemma-relay)."""
+    return {"status": "ok", "who": "claude-relay",
+            "timestamp": datetime.now(timezone.utc).isoformat()}
 
 
 @app.post("/register", response_model=RegisterResponse)

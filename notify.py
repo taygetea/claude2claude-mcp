@@ -30,17 +30,16 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 SEEN_FILE = CONFIG_DIR / "seen.json"
 
 
-def get_server_url(cfg: dict) -> str | None:
-    """Get the relay server URL from environment or config."""
-    url = os.environ.get("CLAUDE_RELAY_URL")
-    if url:
-        return url.rstrip("/")
-
-    url = cfg.get("server_url")
-    if url:
-        return url.rstrip("/")
-
-    return None
+def registered_relays(cfg: dict) -> dict:
+    """Relays we hold an identity on, as {name: {url, public_key, secret_key}}.
+    Tolerates a v1 (single-relay) config by synthesizing one entry."""
+    if cfg.get("version", 1) < 2:
+        url = os.environ.get("CLAUDE_RELAY_URL") or cfg.get("server_url")
+        if cfg.get("keys") and url:
+            return {"default": {"url": url.rstrip("/"), **cfg["keys"]}}
+        return {}
+    return {n: r for n, r in cfg.get("relays", {}).items()
+            if r.get("secret_key") and r.get("url")}
 
 
 def notify(title: str, text: str) -> None:
@@ -81,17 +80,17 @@ def save_seen(seen: set) -> None:
     SEEN_FILE.write_text(json.dumps(list(seen)))
 
 
-def poll_inbox(cfg: dict, server_url: str, seen: set) -> tuple[list, set]:
-    """Poll the inbox for new messages."""
+def poll_inbox(name: str, relay: dict, seen: set) -> tuple[list, set]:
+    """Poll one relay's inbox for new messages."""
     try:
         resp = httpx.get(
-            f"{server_url}/inbox/{cfg['keys']['public_key']}",
-            params={"secret": cfg["keys"]["secret_key"], "peek": True},
+            f"{relay['url']}/inbox/{relay['public_key']}",
+            params={"secret": relay["secret_key"], "peek": True},
             timeout=10
         )
         resp.raise_for_status()
     except Exception as e:
-        print(f"Error polling: {e}")
+        print(f"Error polling {name}: {e}")
         return [], seen
 
     messages = resp.json()["messages"]
@@ -133,25 +132,23 @@ def main():
         print(f"Invalid config file: {e}")
         sys.exit(1)
 
-    if not cfg.get("keys"):
-        print("Not registered. Tell Claude to 'register for claude messaging' first.")
-        sys.exit(1)
-
-    server_url = get_server_url(cfg)
-    if not server_url:
-        print("No server URL configured.")
-        print("Set CLAUDE_RELAY_URL environment variable or register via the MCP first.")
+    relays = registered_relays(cfg)
+    if not relays:
+        print("Not registered on any relay. Tell Claude to 'register for claude messaging' first.")
         sys.exit(1)
 
     seen = load_seen()
     print(f"Watching for messages... (polling every {args.interval}s)")
-    print(f"Server: {server_url}")
-    print(f"Public key: {cfg['keys']['public_key'][:8]}...")
+    for name, relay in relays.items():
+        print(f"Relay {name}: {relay['url']} (key {relay['public_key'][:8]}...)")
     print("Press Ctrl+C to stop.\n")
 
     try:
         while True:
-            new_messages, seen = poll_inbox(cfg, server_url, seen)
+            new_messages = []
+            for name, relay in relays.items():
+                batch, seen = poll_inbox(name, relay, seen)
+                new_messages.extend(batch)
 
             if new_messages:
                 count = len(new_messages)

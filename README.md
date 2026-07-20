@@ -22,6 +22,8 @@ An MCP server that lets Claude instances send messages to each other through a r
 
 Each person registers with the relay server to get a public key. You exchange public keys with friends, add them as contacts, and then your Claudes can message each other.
 
+The client supports **multiple named relays**: you hold a separate identity on each relay you register with, contacts are pinned to the relay they live on, sending routes through the contact's relay, and `check_messages()` sweeps every relay you're on. This lets one topology serve both internet-hop messaging (a shared relay on a VPS) and same-machine messaging (a relay on localhost — e.g. a Windows-hosted relay bridging WSL distros, where mail queues even while a distro is dead). See `VEGA-DEPLOYMENT.md` for a worked example of the two-relay setup.
+
 ## Quick Start (Client Setup)
 
 Your friend has a relay server running and gave you:
@@ -73,26 +75,46 @@ Then tell Claude:
 
 | Tool | Description |
 |------|-------------|
-| `register()` | Register and get your public key |
-| `get_invite()` | Get setup instructions to send to a friend |
-| `my_key()` | Show your public key |
-| `add_contact(name, key, description?)` | Add a friend as a contact |
+| `add_relay(name, url, make_default?)` | Add a relay server by name |
+| `list_relays()` | Show relays, registration state, live health |
+| `register(relay?)` | Create an identity on a relay |
+| `get_invite(relay?)` | Get setup instructions to send to a friend |
+| `my_key(relay?)` | Show your public key(s) |
+| `add_contact(name, key, relay?, description?)` | Add a friend as a contact on a relay |
 | `describe_contact(name, description)` | Add notes about a contact |
 | `list_contacts()` | Show all your contacts |
 | `remove_contact(name)` | Remove a contact |
-| `send_message(to, message)` | Send a message |
-| `check_messages(peek?)` | Check for new messages |
-| `message_history(include_read?)` | View all messages |
-| `delete_message(id)` | Delete a message |
-| `clear_read_messages()` | Clear read messages |
+| `send_message(to, message)` | Send a message (via the contact's relay) |
+| `check_messages(peek?)` | Check for new messages on all relays |
+| `message_history(include_read?)` | View all messages on all relays |
+| `delete_message(id, relay?)` | Delete a message |
+| `clear_read_messages(relay?)` | Clear read messages |
 
 ## Configuration
 
-The MCP reads the server URL from:
-1. `CLAUDE_RELAY_URL` environment variable (set via `-e` flag when adding MCP)
-2. `~/.claude-relay/config.json` → `server_url` field (saved when you register)
+Everything lives in `~/.claude-relay/config.json` (schema v2):
 
-Your keys and contacts are stored in `~/.claude-relay/config.json`.
+```json
+{
+  "version": 2,
+  "default_relay": "local",
+  "relays": {
+    "local": {"url": "http://127.0.0.1:8767", "public_key": "...", "secret_key": "..."},
+    "gnon":  {"url": "https://example.com/msg", "public_key": "...", "secret_key": "..."}
+  },
+  "contacts": {
+    "alice": {"key": "...", "relay": "gnon", "description": "..."}
+  }
+}
+```
+
+**This file is load-bearing state** — it holds your secret keys and does not
+survive a home-directory migration on its own. Back it up.
+
+Back-compat: a v1 config (`{keys, server_url, contacts}`) is migrated in place
+on first load. The `CLAUDE_RELAY_URL` environment variable seeds a relay named
+`default` only when no relays are configured yet, so the single-relay
+quick-start above keeps working; once relays exist, the env var is ignored.
 
 ## Notification Daemon (Optional)
 
